@@ -7,68 +7,42 @@ from models import GitaPost
 from reel_text import prepare_reel_text
 
 
-def _parse_gita_post(content: str) -> GitaPost:
-    """Parses a JSON string into a GitaPost, robustly."""
+def _parse_gemini_json(content: str) -> dict:
     start_idx = content.find('{')
     end_idx = content.rfind('}')
-    if start_idx != -1 and end_idx != -1 and end_idx > start_idx:
-        json_string = content[start_idx:end_idx + 1]
-        parsed = json.loads(json_string)
-    else:
-        parsed = json.loads(content)
-    return prepare_reel_text(GitaPost(**parsed))
+    if start_idx != -1 and end_idx > start_idx:
+        content = content[start_idx:end_idx + 1]
+    return json.loads(content)
 
 
-def _verify_sloka_with_gemini(api_key: str, chapter: int, verse: int, sloka: str) -> bool:
-    """
-    Second-pass verification: An independent AI call checks if the
-    generated sloka is actually the correct verse, not an adjacent one.
-    Returns True if verified, False if suspicious.
-    """
-    logger.info(f"🔍 Running sloka verification for Chapter {chapter}, Verse {verse}...")
+def _verify_post_with_gemini(api_key: str, chapter: int, verse: int, post: GitaPost) -> None:
+    """Verify the verse and the relevance of its question before rendering."""
+    logger.info(f"🔍 Verifying the shloka and question for Chapter {chapter}, Verse {verse}...")
     client = genai.Client(api_key=api_key)
+    verify_prompt = f"""You are a Bhagavad Gita scholar who verifies verse accuracy and understands Telugu.
 
-    verify_prompt = f"""You are a Bhagavad Gita scholar who verifies verse accuracy.
+Check whether the Telugu-script shloka is EXACTLY Bhagavad Gita Chapter {chapter}, Verse {verse}, and whether its question addresses a concrete idea in that same verse.
 
-I need you to verify if the following Telugu-script sloka is EXACTLY Bhagavad Gita Chapter {chapter}, Verse {verse}.
+Shloka:
+{post.sloka}
 
-Sloka to verify:
-{sloka}
+Poster question:
+{post.cta}
 
 VERIFICATION STEPS:
-1. What are the first 3 Sanskrit words of Bhagavad Gita {chapter}.{verse - 1 if verse > 1 else 'N/A (first verse)'}?
-2. What are the first 3 Sanskrit words of Bhagavad Gita {chapter}.{verse}?
-3. What are the first 3 Sanskrit words of Bhagavad Gita {chapter}.{verse + 1}?
-4. Does the given sloka match verse {chapter}.{verse} and NOT verse {verse - 1 if verse > 1 else 'N/A'} or {verse + 1}?
+1. Identify the first three words of the previous verse and the next verse.
+2. Check that the shloka matches verse {chapter}.{verse} and its verse boundaries.
+3. Check that the question addresses a concrete teaching of verse {chapter}.{verse}. Reject a generic question that could accompany any verse, such as asking what the reader learned without naming a teaching.
 
-Respond with ONLY valid JSON:
-{{"is_correct": true}} or {{"is_correct": false, "reason": "This appears to be verse X.Y instead"}}
+Respond with ONLY valid JSON. Include booleans for "is_correct" and "is_cta_specific".
 """
 
-    try:
-        response = client.models.generate_content(
-            model="gemini-2.5-flash",
-            contents=verify_prompt
-        )
-        content = response.text
-        # Parse the JSON response
-        start_idx = content.find('{')
-        end_idx = content.rfind('}')
-        if start_idx != -1 and end_idx != -1:
-            result = json.loads(content[start_idx:end_idx + 1])
-            is_correct = result.get("is_correct", False)
-            if is_correct:
-                logger.info(f"✅ Sloka verification PASSED for {chapter}.{verse}")
-            else:
-                reason = result.get("reason", "Unknown reason")
-                logger.warning(f"❌ Sloka verification FAILED for {chapter}.{verse}: {reason}")
-            return is_correct
-        else:
-            logger.warning("Verification response was not valid JSON. Assuming pass.")
-            return True
-    except Exception as e:
-        logger.warning(f"Verification call failed: {e}. Assuming pass to avoid blocking.")
-        return True
+    response = client.models.generate_content(model="gemini-2.5-flash", contents=verify_prompt)
+    result = _parse_gemini_json(response.text)
+    if result.get("is_correct") is not True:
+        raise ValueError(f"Gemini could not verify shloka {chapter}.{verse}")
+    if result.get("is_cta_specific") is not True:
+        raise ValueError(f"Gemini could not verify that the question is specific to shloka {chapter}.{verse}")
 
 
 def _generate_with_gemini(api_key: str, model_name: str, prompt: str) -> GitaPost:
@@ -82,16 +56,15 @@ def _generate_with_gemini(api_key: str, model_name: str, prompt: str) -> GitaPos
         model=model_name,
         contents=f"{system}\n\n{prompt}"
     )
-    content = response.text
     logger.info(f"Received response from {model_name}.")
-    return _parse_gita_post(content)
+    return prepare_reel_text(GitaPost(**_parse_gemini_json(response.text)))
 
 
 def generate_gita_post(chapter: int, verse: int, prompt: str) -> GitaPost:
     """
     Main entry point. Iterates through 5 Gemini Lite keys using gemini-3.5-flash-lite.
     If all 5 Lite keys fail, falls back to 5 Gemini Flash keys using gemini-2.5-flash.
-    Includes a second-pass AI verification to catch hallucinated/wrong verses.
+    Verifies the verse and its question with a second Gemini call.
     """
     last_error = None
 
@@ -104,13 +77,9 @@ def generate_gita_post(chapter: int, verse: int, prompt: str) -> GitaPost:
                     post = _generate_with_gemini(api_key, "gemini-3.5-flash-lite", prompt)
                     logger.info(f"Generated Gita post for Chapter {chapter}, Verse {verse} via gemini-3.5-flash-lite (attempt {attempt}).")
 
-                    if _verify_sloka_with_gemini(api_key, chapter, verse, post.sloka):
-                        logger.info(f"✅ Fully verified Gita post for Chapter {chapter}, Verse {verse}.")
-                        return post
-                    else:
-                        logger.warning(f"⚠️ Sloka verification failed on attempt {attempt}. Regenerating...")
-                        time.sleep(3)
-                        continue
+                    _verify_post_with_gemini(api_key, chapter, verse, post)
+                    logger.info(f"✅ Fully verified Gita post for Chapter {chapter}, Verse {verse}.")
+                    return post
 
                 except Exception as e:
                     last_error = e
@@ -137,13 +106,9 @@ def generate_gita_post(chapter: int, verse: int, prompt: str) -> GitaPost:
                 post = _generate_with_gemini(api_key, "gemini-2.5-flash", prompt)
                 logger.info(f"Generated Gita post for Chapter {chapter}, Verse {verse} via gemini-2.5-flash (attempt {attempt}).")
 
-                if _verify_sloka_with_gemini(api_key, chapter, verse, post.sloka):
-                    logger.info(f"✅ Fully verified Gita post for Chapter {chapter}, Verse {verse}.")
-                    return post
-                else:
-                    logger.warning(f"⚠️ Sloka verification failed on attempt {attempt}. Regenerating...")
-                    time.sleep(3)
-                    continue
+                _verify_post_with_gemini(api_key, chapter, verse, post)
+                logger.info(f"✅ Fully verified Gita post for Chapter {chapter}, Verse {verse}.")
+                return post
 
             except Exception as e:
                 last_error = e

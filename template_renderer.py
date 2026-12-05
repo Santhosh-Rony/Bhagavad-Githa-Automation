@@ -1,9 +1,15 @@
 import os
 from PIL import Image, ImageDraw, ImageFont
-from config import Config
 from logger import logger
 from models import GitaPost
-from reel_text import TELUGU_BOLD_FONT, prepare_reel_text
+from reel_text import (
+    POSTER_TEXT_WIDTH,
+    SECTION_TITLE_SIZE,
+    TELUGU_BOLD_FONT,
+    prepare_reel_text,
+    wrap_cta,
+    wrap_text,
+)
 
 # ── Fonts (same as Mahabharata automation) ─────────────────────────────────
 FONT_REGULAR    = "assets/NotoSansTelugu-Regular.ttf"
@@ -23,28 +29,7 @@ def load_font(path: str, size: int):
         return ImageFont.load_default()
 
 
-def wrap_text(text: str, font, max_width: int, draw) -> str:
-    """Word-wraps text to fit within max_width pixels, preserving original newlines."""
-    wrapped_lines = []
-    for paragraph in text.split('\n'):
-        words = paragraph.split(' ')
-        current_line = []
-        for word in words:
-            if not word:
-                continue
-            current_line.append(word)
-            test = " ".join(current_line)
-            l, t, r, b = draw.textbbox((0, 0), test, font=font)
-            if (r - l) > max_width and len(current_line) > 1:
-                current_line.pop()
-                wrapped_lines.append(" ".join(current_line))
-                current_line = [word]
-        if current_line:
-            wrapped_lines.append(" ".join(current_line))
-    return "\n".join(wrapped_lines)
-
-
-def render_gita_image(post: GitaPost, cta_text: str, template_path: str, output_path: str):
+def render_gita_image(post: GitaPost, template_path: str, output_path: str):
     """
     Renders the Telugu Bhagavad Gita layout onto the background template.
     """
@@ -58,7 +43,7 @@ def render_gita_image(post: GitaPost, cta_text: str, template_path: str, output_
 
         # ── Auto-shrink loop (same pattern as Mahabharata) ────────────────
         base_content_size = 34
-        base_title_size   = 40
+        base_title_size = SECTION_TITLE_SIZE
 
         while base_content_size >= 28:
 
@@ -71,8 +56,8 @@ def render_gita_image(post: GitaPost, cta_text: str, template_path: str, output_
             img_width  = 1080
             img_height = 1920
             x_margin   = 140                                 # Balanced left margin so text isn't extreme left
-            right_pad  = 220                                 # Clear the right tree trunk
-            max_width  = img_width - x_margin - right_pad    # 720px safe content area
+            max_width = POSTER_TEXT_WIDTH
+            wrapped_cta = wrap_cta(post.cta, section_title_font)
 
             def _layout_pass(draw, spacing_bonus=0):
                 """Full layout — returns the final bottom Y coordinate."""
@@ -138,8 +123,6 @@ def render_gita_image(post: GitaPost, cta_text: str, template_path: str, output_
 
                 # ── 6. CTA line ───────────────────────────────────────────
                 current_y += (spacing_bonus // 2)  # Slight extra breathing room for the final CTA
-                safe_cta = cta_text if len(cta_text) <= 200 else cta_text[:197] + "..."
-                wrapped_cta = wrap_text(safe_cta, section_title_font, max_width, draw)
                 draw.multiline_text(
                     (x_margin, current_y),
                     wrapped_cta,
@@ -175,7 +158,7 @@ def render_gita_image(post: GitaPost, cta_text: str, template_path: str, output_
                     
                     current_y_point = y_content
                     for point in bullet_points:
-                        wrapped = wrap_text(point, body_font, text_max_w, draw)
+                        wrapped = wrap_text(point, body_font, text_max_w)
                         
                         # Draw bullet mark
                         draw.text((x_margin, current_y_point), "- ", font=body_font, fill=COLOR_CONTENT)
@@ -199,7 +182,7 @@ def render_gita_image(post: GitaPost, cta_text: str, template_path: str, output_
 
                 else:
                     # Content (almost black, left-aligned)
-                    wrapped = wrap_text(content, body_font, max_w, draw)
+                    wrapped = wrap_text(content, body_font, max_w)
                     draw.multiline_text(
                         (x_margin, y_content),
                         wrapped,
@@ -230,8 +213,7 @@ def render_gita_image(post: GitaPost, cta_text: str, template_path: str, output_
                     base_title_size   -= 2
                     continue
                 else:
-                    logger.warning("Text still overflowed at minimum size. Content may clip slightly.")
-                    spacing_bonus = 0
+                    raise ValueError("Reel text exceeds the poster's safe area at the minimum font size")
             else:
                 empty_space = target_bottom - final_y
                 # Distribute space evenly between the 3 main gaps (Sloka->Artha, Artha->Teaching, Teaching->CTA)
