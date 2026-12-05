@@ -4,6 +4,7 @@ from google import genai
 from config import Config
 from logger import logger
 from models import GitaPost
+from reel_text import prepare_reel_text
 
 
 def _parse_gita_post(content: str) -> GitaPost:
@@ -15,7 +16,7 @@ def _parse_gita_post(content: str) -> GitaPost:
         parsed = json.loads(json_string)
     else:
         parsed = json.loads(content)
-    return GitaPost(**parsed)
+    return prepare_reel_text(GitaPost(**parsed))
 
 
 def _verify_sloka_with_gemini(api_key: str, chapter: int, verse: int, sloka: str) -> bool:
