@@ -2,6 +2,10 @@ name: Bhagavad Gita Post
 
 on:
   workflow_dispatch: 
+
+concurrency:
+  group: bhagavad-gita-instagram
+  cancel-in-progress: false
   
 permissions:
   contents: write
@@ -15,6 +19,8 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
         with:
+          # Read the state committed by the preceding run, including queued runs.
+          ref: ${{ github.ref }}
           # Fetch with token so we can push state changes
           token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -49,11 +55,11 @@ jobs:
         run: |
           python main.py
 
-      - name: Commit and Push Video + State
+      - name: Commit and Push Video
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add output/ gita_state.json
+          git add output/
           git commit -m "Auto: Bhagavad Gita post - $(date +'%Y-%m-%d %H:%M UTC')" || echo "No changes to commit"
           git pull --rebase
           git push
@@ -79,12 +85,12 @@ jobs:
         run: |
           python publish_instagram.py
 
-      - name: Clean Up Media Files
+      - name: Save Posting State and Clean Up Media Files
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           rm -f output/*.png output/*.mp4
-          git add output/
-          git commit -m "Auto-cleanup: remove published media" || echo "No files to clean up"
+          git add output/ gita_state.json
+          git commit -m "Auto: advance Gita post state and remove published media"
           git pull --rebase
           git push
